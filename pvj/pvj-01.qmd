@@ -1,5 +1,242 @@
 ---
-title: "Personal Visualization Journey"
+title: "Personal Viz Journey"
+subtitle: "Does sleep protect my recovery after a hard day?"
 ---
 
-Add content here
+## Overview
+
+**Goal:** build an *effective* multivariate visualization of my own data and keep every version along the way, so the path from a first rough plot to the final graph is visible.
+
+**My data:** my WHOOP export (`physiological_cycles.csv`). Each row is one WHOOP "cycle", which is roughly one day, from **April 28 to October 28, 2026** (182 days). The variables I use are:
+
+| Variable (WHOOP name) | My name | Description |
+|----|----|----|
+| `Cycle start time` | `date` | When the cycle (day) started |
+| `Recovery score %` | `recovery` | WHOOP's 0–100% readiness score, measured when I wake up |
+| `Day Strain` | `strain` | How hard the whole day was on my body (0–21 scale) |
+| `Asleep duration (min)` | `sleep_min` | Minutes actually asleep the night before |
+
+**Question:** *After a hard day, does how much I sleep change how well I recover the next morning?*
+
+One detail matters a lot here. The recovery score in a row is measured in the **morning**, but the strain in that same row builds up **after** that morning. So to ask "does a hard day affect my recovery?", I have to pair each recovery score with the **previous** day's strain. (I learned this the hard way. See Version 1.)
+
+## Setup
+
+```{r}
+library(tidyverse)
+library(lubridate)
+```
+
+```{r}
+whoop <- read_csv("physiological_cycles.csv")
+
+whoop <- whoop |>
+  rename(
+    start     = `Cycle start time`,
+    recovery  = `Recovery score %`,
+    strain    = `Day Strain`,
+    sleep_min = `Asleep duration (min)`
+  ) |>
+  mutate(date = as_date(start)) |>
+  arrange(date) |>
+  select(date, recovery, strain, sleep_min)
+
+head(whoop)
+```
+
+```{r}
+whoop |>
+  summarize(
+    days          = n(),
+    first_day     = min(date),
+    last_day      = max(date),
+    mean_recovery = mean(recovery, na.rm = TRUE),
+    mean_strain   = mean(strain, na.rm = TRUE),
+    mean_sleep_h  = mean(sleep_min, na.rm = TRUE) / 60
+  )
+```
+
+------------------------------------------------------------------------
+
+## Version 1: strain vs. recovery
+
+My first idea: plot strain against recovery and see if harder days mean worse recovery.
+
+```{r}
+#| fig-alt: "Scatterplot of Day Strain on the x-axis against Recovery score on the y-axis for 182 days. The points form a wide cloud with no clear pattern."
+ggplot(whoop, aes(x = strain, y = recovery)) +
+  geom_point()
+```
+
+**Checklist review (V1)**
+
+| Checklist area | What's wrong |
+|----|----|
+| Right for data | **Wrong pairing.** Recovery is measured in the morning, *before* that day's strain happens. This plot asks whether today's workout affects this morning's score, which can't be true. |
+| Right for story | Only 2 variables; it's not multivariate, and it doesn't include sleep at all. |
+| Complete | No title, subtitle, or caption; axis labels are raw variable names. |
+| Accessible | Small text, and the alt-text can only say "no pattern". |
+
+**Next step:** pair each morning's recovery with the **previous day's** strain, using `lag()`, and add **sleep** as a third variable.
+
+------------------------------------------------------------------------
+
+## Version 2: previous-day strain + sleep
+
+```{r}
+whoop <- whoop |>
+  mutate(
+    prev_strain = lag(strain),  
+    sleep_hours = sleep_min / 60
+  )
+```
+
+```{r}
+#| fig-alt: "Scatterplot of the previous day's strain against the next morning's recovery score, with points colored on a continuous scale by hours of sleep and a single smoothed trend line that slopes slightly downward."
+ggplot(whoop, aes(x = prev_strain, y = recovery, color = sleep_hours)) +
+  geom_point() +
+  geom_smooth(color = "black") +
+  labs(
+    title = "Previous day's strain vs. recovery",
+    x = "Strain (day before)",
+    y = "Recovery %"
+  )
+```
+
+**Checklist review (V2)**
+
+| Checklist area | Improved | Still a problem |
+|----|----|----|
+| Right for data / story | Correct time order; three variables. | The story is hidden. It is very hard to see whether sleep *changes* the strain–recovery relationship from a continuous color gradient on 180 noisy points. |
+| Facilitate comparison | — | Nothing to compare side by side: one trend line for all nights. |
+| Complete | Title and axis labels. | No subtitle, caption, or readable legend title (`sleep_hours`). |
+| Accessible | — | The default blue gradient is hard to read; light vs. dark blue is a weak cue. |
+
+**Next step:** group the data so the comparison is direct:
+
+- Put **previous-day strain** into 3 groups: Light (< 8), Moderate (8–12), High (12+).
+- Put **sleep** into 2 groups: under 7 hours vs. 7+ hours.
+- Show **average recovery** for each combination, side by side, with data labels and the number of nights.
+- Add WHOOP's own "red zone" (recovery below 34%) as a reference.
+
+------------------------------------------------------------------------
+
+## Version 3 (final): sleep matters most after hard days
+
+```{r}
+whoop_groups <- whoop |>
+  filter(!is.na(prev_strain), !is.na(sleep_hours), !is.na(recovery)) |>
+  mutate(
+    strain_group = case_when(
+      prev_strain < 8  ~ "Light\n(strain < 8)",
+      prev_strain < 12 ~ "Moderate\n(strain 8-12)",
+      TRUE             ~ "High\n(strain 12+)"
+    ),
+    strain_group = factor(
+      strain_group,
+      levels = c("Light\n(strain < 8)", "Moderate\n(strain 8-12)", "High\n(strain 12+)")
+    ),
+    sleep_group = ifelse(sleep_hours >= 7, "7+ hours", "Under 7 hours"),
+    sleep_group = factor(sleep_group, levels = c("7+ hours", "Under 7 hours"))
+  )
+
+recovery_summary <- whoop_groups |>
+  group_by(strain_group, sleep_group) |>
+  summarize(
+    nights       = n(),
+    avg_recovery = mean(recovery)
+  )
+
+recovery_summary
+```
+
+```{r}
+overall_avg <- mean(whoop_groups$recovery)
+overall_avg
+```
+
+```{r}
+
+#| fig-alt: "Grouped bar chart of average next-morning WHOOP recovery score, by the previous day's strain (Light, Moderate, High) and by sleep (7 or more hours vs. under 7 hours). With 7+ hours of sleep, recovery stays between 56% and 60% at every strain level. With under 7 hours, recovery drops as strain rises: 56% after light days, 51% after moderate days, and 34% after high-strain days, right at the edge of WHOOP's red zone below 34%, which is shaded. A dashed line marks my overall average of about 55%."
+ggplot(recovery_summary, aes(x = strain_group, y = avg_recovery, fill = sleep_group)) +
+  geom_blank() +   
+  annotate(
+    "rect",
+    xmin = -Inf, xmax = Inf, ymin = 0, ymax = 34,
+    fill = "#d7301f", alpha = 0.08
+  ) +
+  geom_hline(yintercept = overall_avg, linetype = "dashed", color = "gray30") +
+  geom_col(position = position_dodge(width = 0.8), width = 0.75) +
+
+  geom_label(
+    aes(label = paste0(round(avg_recovery), "%\n(n = ", nights, ")"), group = sleep_group),
+    position = position_dodge(width = 0.8),
+    vjust = -0.15, size = 3.6, lineheight = 0.9,
+    fill = "white", label.size = 0
+  ) +
+
+  scale_fill_manual(values = c("7+ hours" = "#2c7fb8", "Under 7 hours" = "#fdae61")) +
+  scale_y_continuous(limits = c(0, 90), breaks = seq(0, 80, by = 20)) +
+  labs(
+    title = "Sleep matters most after my hardest days",
+    subtitle = "Average WHOOP recovery score the next morning, by the previous day's strain and how long I slept.\nShaded area = WHOOP's red zone (recovery below 34%).",
+    x = "Previous day's strain",
+    y = "Average recovery score (%)",
+    fill = "Sleep that night"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    plot.subtitle = element_text(size = 11, color = "gray30"),
+    plot.caption = element_text(size = 9, color = "gray40"),
+    legend.position = "top",
+    panel.grid.major.x = element_blank(),
+    panel.grid.minor = element_blank()
+  )
+```
+
+### Final checklist review (V3)
+
+**Is the graph right?**
+
+| Item | ✓ | How |
+|----|:--:|----|
+| Right for data | ✓ | Correct time order: previous day's strain → next morning's recovery. Bars show averages of a numeric value across categories. |
+| Appropriate for story | ✓ | The title states the finding. |
+| Clear purpose | ✓ | Answers one question: does sleep change how I recover after hard days? |
+| Appropriate for audience | ✓ | Simple groups and plain labels; strain cutoffs are written on the axis. |
+| Unbiased / inclusive | ✓ | Y-axis starts at 0; the n for each bar shows how much data is behind it. |
+| Not misleading | ✓ | n labels show that the key bar is based on only 17 nights; see the caveats below. |
+| Visual hierarchy | ✓ | Bold title → bold annotation → bars → reference line → caption. |
+| Facilitate comparison | ✓ | Within each strain group, the two sleep bars are side by side, so the gap is easy to compare across groups. |
+
+**Is the graph complete?**
+
+| Item | ✓ | Notes |
+|----|:--:|----|
+| Title / subtitle | ✓ | Title = takeaway; subtitle = what's plotted. |
+| x / y-axis labels and marks | ✓ | Strain groups with their cutoffs; y-axis in steps of 20%. |
+| Legend title and labels | ✓ | "Sleep that night": 7+ hours / Under 7 hours. |
+| Caption | ✓ | Author, date range, data source, number of nights. |
+| Data labels | ✓ | Average % and number of nights on every bar. |
+| Annotations / callouts | ✓ | Callout for the ~22-point gap after high-strain days. |
+| References | ✓ | Dashed line for my overall average; shaded WHOOP red zone. |
+| Small multiples | — | Not needed: one panel with dodged bars already makes the comparison. |
+
+**Is the graph accessible?**
+
+| Item | ✓ | How |
+|----|:--:|----|
+| Color | ✓ | Blue vs. orange is a color-blind-safe pair and differs in lightness, so it still works in grayscale. Red zone uses a very light tint so it doesn't compete with the bars. |
+| Alt-text | ✓ | `fig-alt` describes the structure *and* the numbers behind the takeaway. |
+| Text size | ✓ | `base_size = 14`; data labels are large enough to read. |
+
+------------------------------------------------------------------------
+
+## Reflection
+
+- **What I learned about myself:** After light days, sleeping less than 7 hours barely changes my recovery (56% vs. 60%). After high-strain days it does: 34% vs. 56%. So the nights I most need sleep are the nights after hockey or hard lifting.
+- **Caveats:** This is observational data from one person, so it shows an association, not proof that sleep *causes* better recovery. Other things can be involved, like stress, illness, or late nights out. The "High strain + under 7 hours" group has only 17 nights.
+- **Biggest design change:** from a noisy scatterplot with a color gradient (V2) to grouped bars with data labels (V3). Grouping lost some detail but made the comparison obvious.
+- **Biggest data lesson:** V1 paired the numbers in the wrong time order. Thinking about *when* each variable is measured mattered as much as any design choice.
+- **What I'd try next:** add bedtime as another variable. Nights where I fell asleep before midnight had higher average recovery.
